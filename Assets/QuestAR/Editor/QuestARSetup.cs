@@ -1,0 +1,227 @@
+using System.IO;
+using Unity.XR.CoreUtils;
+using UnityEditor;
+using UnityEditor.Build;
+using UnityEditor.SceneManagement;
+using UnityEditor.XR.Management;
+using UnityEditor.XR.Management.Metadata;
+using UnityEditor.XR.OpenXR.Features;
+using UnityEngine;
+using UnityEngine.Rendering;
+using UnityEngine.Rendering.Universal;
+using UnityEngine.XR.ARFoundation;
+using UnityEngine.XR.ARSubsystems;
+using UnityEngine.XR.Management;
+using UnityEngine.XR.OpenXR;
+using UnityEngine.XR.OpenXR.Features;
+using UnityEngine.XR.OpenXR.Features.Interactions;
+using UnityEngine.XR.OpenXR.Features.Meta;
+using UnityEngine.XR.OpenXR.Features.MetaQuestSupport;
+
+// Menú "Quest AR" en la barra superior de Unity.
+public static class QuestARSetup
+{
+    const string Carpeta = "Assets/QuestAR";
+    const string RutaEscena = Carpeta + "/QuestAR.unity";
+    const string RutaApk = "Builds/QuestAR.apk";
+
+    [MenuItem("Quest AR/1. Configurar proyecto y escena", priority = 1)]
+    public static void Configurar()
+    {
+        if (EditorUserBuildSettings.activeBuildTarget != BuildTarget.Android)
+            EditorUserBuildSettings.SwitchActiveBuildTarget(BuildTargetGroup.Android, BuildTarget.Android);
+
+        ConfigurarPlayer();
+        ConfigurarXR();
+        ConfigurarURP();
+        if (!File.Exists(RutaEscena)) CrearEscena();
+
+        EditorBuildSettings.scenes = new[] { new EditorBuildSettingsScene(RutaEscena, true) };
+        AssetDatabase.SaveAssets();
+        Debug.Log("[Quest AR] Proyecto configurado para Meta Quest 3.");
+    }
+
+    [MenuItem("Quest AR/2. Compilar APK", priority = 2)]
+    public static void CompilarApk() => Compilar(BuildOptions.None);
+
+    [MenuItem("Quest AR/3. Compilar e instalar en el Quest (USB)", priority = 3)]
+    public static void CompilarEInstalar() => Compilar(BuildOptions.AutoRunPlayer);
+
+    static void Compilar(BuildOptions opciones)
+    {
+        Configurar();
+        Directory.CreateDirectory("Builds");
+        var r = BuildPipeline.BuildPlayer(new BuildPlayerOptions
+        {
+            scenes = new[] { RutaEscena },
+            locationPathName = RutaApk,
+            target = BuildTarget.Android,
+            targetGroup = BuildTargetGroup.Android,
+            options = opciones,
+        });
+        if (r.summary.result == UnityEditor.Build.Reporting.BuildResult.Succeeded)
+        {
+            Debug.Log("[Quest AR] APK listo: " + Path.GetFullPath(RutaApk));
+            EditorUtility.RevealInFinder(RutaApk);
+        }
+        else
+            Debug.LogError("[Quest AR] La compilación falló: " + r.summary.result + " (revisa la consola)");
+    }
+
+    // ---------- Player Settings ----------
+    static void ConfigurarPlayer()
+    {
+        var android = NamedBuildTarget.Android;
+        PlayerSettings.productName = "Quest AR";
+        PlayerSettings.SetApplicationIdentifier(android, "com.miapp.questar");
+        PlayerSettings.SetScriptingBackend(android, ScriptingImplementation.IL2CPP);
+        PlayerSettings.Android.targetArchitectures = AndroidArchitecture.ARM64;
+        PlayerSettings.Android.minSdkVersion = AndroidSdkVersions.AndroidApiLevel32;
+        PlayerSettings.colorSpace = ColorSpace.Linear;
+        PlayerSettings.SetUseDefaultGraphicsAPIs(BuildTarget.Android, false);
+        PlayerSettings.SetGraphicsAPIs(BuildTarget.Android, new[] { GraphicsDeviceType.Vulkan });
+        PlayerSettings.defaultInterfaceOrientation = UIOrientation.LandscapeLeft;
+    }
+
+    // ---------- XR: OpenXR + Meta Quest ----------
+    static void ConfigurarXR()
+    {
+        if (!EditorBuildSettings.TryGetConfigObject(XRGeneralSettings.settingsKey, out XRGeneralSettingsPerBuildTarget porTarget))
+        {
+            var guids = AssetDatabase.FindAssets("t:XRGeneralSettingsPerBuildTarget");
+            if (guids.Length > 0)
+                porTarget = AssetDatabase.LoadAssetAtPath<XRGeneralSettingsPerBuildTarget>(AssetDatabase.GUIDToAssetPath(guids[0]));
+            if (porTarget == null)
+            {
+                Directory.CreateDirectory("Assets/XR");
+                porTarget = ScriptableObject.CreateInstance<XRGeneralSettingsPerBuildTarget>();
+                AssetDatabase.CreateAsset(porTarget, "Assets/XR/XRGeneralSettingsPerBuildTarget.asset");
+            }
+            EditorBuildSettings.AddConfigObject(XRGeneralSettings.settingsKey, porTarget, true);
+        }
+        if (!porTarget.HasManagerSettingsForBuildTarget(BuildTargetGroup.Android))
+            porTarget.CreateDefaultManagerSettingsForBuildTarget(BuildTargetGroup.Android);
+
+        var general = porTarget.SettingsForBuildTarget(BuildTargetGroup.Android);
+        general.InitManagerOnStart = true;
+        XRPackageMetadataStore.AssignLoader(general.Manager, typeof(OpenXRLoader).FullName, BuildTargetGroup.Android);
+
+        FeatureHelpers.RefreshFeatures(BuildTargetGroup.Android);
+        var openxr = OpenXRSettings.GetSettingsForBuildTargetGroup(BuildTargetGroup.Android);
+        Activar<MetaQuestFeature>(openxr);
+        Activar<ARSessionFeature>(openxr);
+        Activar<ARCameraFeature>(openxr);   // passthrough (ver el cuarto real)
+        Activar<ARPlaneFeature>(openxr);    // detectar piso/mesas/paredes
+        Activar<OculusTouchControllerProfile>(openxr);
+        Activar<MetaQuestTouchPlusControllerProfile>(openxr);
+        EditorUtility.SetDirty(openxr);
+        EditorUtility.SetDirty(porTarget);
+    }
+
+    static void Activar<T>(OpenXRSettings s) where T : OpenXRFeature
+    {
+        var f = s.GetFeature<T>();
+        if (f == null) { Debug.LogWarning("[Quest AR] No se encontró la feature " + typeof(T).Name); return; }
+        f.enabled = true;
+        EditorUtility.SetDirty(f);
+    }
+
+    // ---------- URP: sin HDR para que el fondo transparente deje ver el passthrough ----------
+    static void ConfigurarURP()
+    {
+        foreach (var guid in AssetDatabase.FindAssets("t:UniversalRenderPipelineAsset"))
+        {
+            var a = AssetDatabase.LoadAssetAtPath<UniversalRenderPipelineAsset>(AssetDatabase.GUIDToAssetPath(guid));
+            if (a == null) continue;
+            a.supportsHDR = false;
+            EditorUtility.SetDirty(a);
+        }
+    }
+
+    // ---------- Escena ----------
+    static void CrearEscena()
+    {
+        var escena = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+
+        // Luz
+        var luz = new GameObject("Luz").AddComponent<Light>();
+        luz.type = LightType.Directional;
+        luz.transform.rotation = Quaternion.Euler(50, -30, 0);
+
+        // AR Session
+        new GameObject("AR Session").AddComponent<ARSession>();
+
+        // XR Origin -> Camera Offset -> Main Camera
+        var origenGO = new GameObject("XR Origin");
+        var origen = origenGO.AddComponent<XROrigin>();
+        var offset = new GameObject("Camera Offset");
+        offset.transform.SetParent(origenGO.transform, false);
+
+        var camGO = new GameObject("Main Camera") { tag = "MainCamera" };
+        camGO.transform.SetParent(offset.transform, false);
+        var cam = camGO.AddComponent<Camera>();
+        cam.clearFlags = CameraClearFlags.SolidColor;
+        cam.backgroundColor = new Color(0, 0, 0, 0);
+        cam.nearClipPlane = 0.05f;
+        camGO.AddComponent<UniversalAdditionalCameraData>().renderPostProcessing = false;
+        camGO.AddComponent<ARCameraManager>();
+        camGO.AddComponent<PoseCabeza>();
+
+        origen.Origin = origenGO;
+        origen.CameraFloorOffsetObject = offset;
+        origen.Camera = cam;
+        origen.RequestedTrackingOriginMode = XROrigin.TrackingOriginMode.Floor;
+
+        // Superficies
+        var planos = origenGO.AddComponent<ARPlaneManager>();
+        planos.planePrefab = CrearPrefabPlano();
+        planos.requestedDetectionMode = PlaneDetectionMode.Horizontal | PlaneDetectionMode.Vertical;
+        planos.enabled = false; // se activa cuando el usuario da permiso
+
+        // Interacción
+        var inter = new GameObject("Colocar Cubo").AddComponent<ColocarCubo>();
+        inter.cuboPrefab = CrearPrefabCubo();
+        inter.origenTracking = offset.transform;
+        inter.detectorDeSuperficies = planos;
+
+        EditorSceneManager.SaveScene(escena, RutaEscena);
+    }
+
+    static GameObject CrearPrefabPlano()
+    {
+        var mat = new Material(Shader.Find("Universal Render Pipeline/Unlit"));
+        mat.SetFloat("_Surface", 1); // transparente
+        mat.SetFloat("_Blend", 0);
+        mat.SetFloat("_SrcBlend", (float)BlendMode.SrcAlpha);
+        mat.SetFloat("_DstBlend", (float)BlendMode.OneMinusSrcAlpha);
+        mat.SetFloat("_ZWrite", 0);
+        mat.EnableKeyword("_SURFACE_TYPE_TRANSPARENT");
+        mat.renderQueue = (int)RenderQueue.Transparent;
+        mat.SetColor("_BaseColor", new Color(0.2f, 0.8f, 1f, 0.15f));
+        AssetDatabase.CreateAsset(mat, Carpeta + "/Plano.mat");
+
+        var go = new GameObject("Plano AR");
+        go.AddComponent<ARPlane>();
+        go.AddComponent<MeshFilter>();
+        go.AddComponent<MeshRenderer>().sharedMaterial = mat;
+        go.AddComponent<MeshCollider>();
+        go.AddComponent<ARPlaneMeshVisualizer>();
+        var prefab = PrefabUtility.SaveAsPrefabAsset(go, Carpeta + "/Plano AR.prefab");
+        Object.DestroyImmediate(go);
+        return prefab;
+    }
+
+    static GameObject CrearPrefabCubo()
+    {
+        var mat = new Material(Shader.Find("Universal Render Pipeline/Lit"));
+        mat.SetColor("_BaseColor", new Color(1f, 0.45f, 0.1f));
+        AssetDatabase.CreateAsset(mat, Carpeta + "/Cubo.mat");
+
+        var go = GameObject.CreatePrimitive(PrimitiveType.Cube);
+        go.name = "Cubo";
+        go.GetComponent<MeshRenderer>().sharedMaterial = mat;
+        var prefab = PrefabUtility.SaveAsPrefabAsset(go, Carpeta + "/Cubo.prefab");
+        Object.DestroyImmediate(go);
+        return prefab;
+    }
+}
