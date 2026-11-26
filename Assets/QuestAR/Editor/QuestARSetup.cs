@@ -126,16 +126,46 @@ public static class QuestARSetup
         EditorUtility.SetDirty(f);
     }
 
-    // ---------- URP: sin HDR para que el fondo transparente deje ver el passthrough ----------
+    // ---------- URP: ajustes que pide Meta para que el fondo transparente deje ver el passthrough ----------
+    // Si URP usa una textura intermedia (render scale != 1, post-processing, depth/opaque texture)
+    // se pierde el alpha del fondo y el passthrough se ve negro.
     static void ConfigurarURP()
     {
         foreach (var guid in AssetDatabase.FindAssets("t:UniversalRenderPipelineAsset"))
         {
             var a = AssetDatabase.LoadAssetAtPath<UniversalRenderPipelineAsset>(AssetDatabase.GUIDToAssetPath(guid));
             if (a == null) continue;
-            a.supportsHDR = false;
+            var so = new SerializedObject(a);
+            Poner(so, "m_SupportsHDR", false);
+            Poner(so, "m_SupportsTerrainHoles", false);
+            Poner(so, "m_RequireDepthTexture", false);
+            Poner(so, "m_RequireOpaqueTexture", false);
+            var escala = so.FindProperty("m_RenderScale");
+            if (escala != null) escala.floatValue = 1f;
+            so.ApplyModifiedPropertiesWithoutUndo();
             EditorUtility.SetDirty(a);
         }
+
+        foreach (var guid in AssetDatabase.FindAssets("t:UniversalRendererData"))
+        {
+            var r = AssetDatabase.LoadAssetAtPath<UniversalRendererData>(AssetDatabase.GUIDToAssetPath(guid));
+            if (r == null) continue;
+            var so = new SerializedObject(r);
+            var post = so.FindProperty("postProcessData");      // null = Post-processing desactivado
+            if (post != null) post.objectReferenceValue = null;
+            var inter = so.FindProperty("m_IntermediateTextureMode");
+            if (inter != null) inter.intValue = (int)IntermediateTextureMode.Auto;
+            so.ApplyModifiedPropertiesWithoutUndo();
+            foreach (var f in r.rendererFeatures)              // SSAO, etc. fuerzan textura intermedia
+                if (f != null) f.SetActive(false);
+            EditorUtility.SetDirty(r);
+        }
+    }
+
+    static void Poner(SerializedObject so, string campo, bool valor)
+    {
+        var p = so.FindProperty(campo);
+        if (p != null) p.boolValue = valor;
     }
 
     // ---------- Escena ----------
