@@ -14,6 +14,7 @@ using UnityEngine.XR.ARSubsystems;
 using UnityEngine.XR.Management;
 using UnityEngine.XR.OpenXR;
 using UnityEngine.XR.OpenXR.Features;
+using UnityEngine.XR.OpenXR.Features.CompositionLayers;
 using UnityEngine.XR.OpenXR.Features.Interactions;
 using UnityEngine.XR.OpenXR.Features.Meta;
 using UnityEngine.XR.OpenXR.Features.MetaQuestSupport;
@@ -110,6 +111,7 @@ public static class QuestARSetup
         var openxr = OpenXRSettings.GetSettingsForBuildTargetGroup(BuildTargetGroup.Android);
         Activar<MetaQuestFeature>(openxr);
         Activar<ARSessionFeature>(openxr);
+        Activar<OpenXRCompositionLayersFeature>(openxr); // obligatorio: el passthrough es una composition layer
         Activar<ARCameraFeature>(openxr);   // passthrough (ver el cuarto real)
         Activar<ARPlaneFeature>(openxr);    // detectar piso/mesas/paredes
         Activar<OculusTouchControllerProfile>(openxr);
