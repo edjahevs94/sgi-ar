@@ -34,7 +34,8 @@ public static class QuestARSetup
             EditorUserBuildSettings.SwitchActiveBuildTarget(BuildTargetGroup.Android, BuildTarget.Android);
 
         ConfigurarPlayer();
-        ConfigurarXR();
+        ConfigurarXR(BuildTargetGroup.Android);
+        ConfigurarXR(BuildTargetGroup.Standalone); // para darle a Play y verlo en las gafas con Quest Link (Windows)
         ConfigurarURP();
         if (!File.Exists(RutaEscena)) CrearEscena();
         ConvertirMaterialesDado();
@@ -88,7 +89,7 @@ public static class QuestARSetup
     }
 
     // ---------- XR: OpenXR + Meta Quest ----------
-    static void ConfigurarXR()
+    static void ConfigurarXR(BuildTargetGroup grupo)
     {
         if (!EditorBuildSettings.TryGetConfigObject(XRGeneralSettings.settingsKey, out XRGeneralSettingsPerBuildTarget porTarget))
         {
@@ -103,16 +104,20 @@ public static class QuestARSetup
             }
             EditorBuildSettings.AddConfigObject(XRGeneralSettings.settingsKey, porTarget, true);
         }
-        if (!porTarget.HasManagerSettingsForBuildTarget(BuildTargetGroup.Android))
-            porTarget.CreateDefaultManagerSettingsForBuildTarget(BuildTargetGroup.Android);
+        if (!porTarget.HasManagerSettingsForBuildTarget(grupo))
+            porTarget.CreateDefaultManagerSettingsForBuildTarget(grupo);
 
-        var general = porTarget.SettingsForBuildTarget(BuildTargetGroup.Android);
+        var general = porTarget.SettingsForBuildTarget(grupo);
         general.InitManagerOnStart = true;
-        XRPackageMetadataStore.AssignLoader(general.Manager, typeof(OpenXRLoader).FullName, BuildTargetGroup.Android);
+        XRPackageMetadataStore.AssignLoader(general.Manager, typeof(OpenXRLoader).FullName, grupo);
 
-        FeatureHelpers.RefreshFeatures(BuildTargetGroup.Android);
-        var openxr = OpenXRSettings.GetSettingsForBuildTargetGroup(BuildTargetGroup.Android);
-        Activar<MetaQuestFeature>(openxr);
+        FeatureHelpers.RefreshFeatures(grupo);
+        var openxr = OpenXRSettings.GetSettingsForBuildTargetGroup(grupo);
+        if (grupo == BuildTargetGroup.Android)
+        {
+            Activar<MetaQuestFeature>(openxr);
+            Activar<MetaQuestTouchPlusControllerProfile>(openxr);
+        }
         Activar<ARSessionFeature>(openxr);
         Activar<OpenXRCompositionLayersFeature>(openxr); // obligatorio: el passthrough es una composition layer
         Activar<ARCameraFeature>(openxr);   // passthrough (ver el cuarto real)
@@ -120,7 +125,6 @@ public static class QuestARSetup
         Activar<ARRaycastFeature>(openxr);  // raycast con sensor de profundidad (funciona sin internet)
         Activar<HandTracking>(openxr);      // seguimiento de manos (agarrar el dado sin controles)
         Activar<OculusTouchControllerProfile>(openxr);
-        Activar<MetaQuestTouchPlusControllerProfile>(openxr);
         EditorUtility.SetDirty(openxr);
         EditorUtility.SetDirty(porTarget);
     }

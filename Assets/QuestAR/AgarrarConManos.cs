@@ -117,8 +117,14 @@ public class AgarrarConManos : MonoBehaviour
         }
 
         var punto = (pulgar.position + indice.position) * 0.5f;
-        var manoPose = new Pose(punto, palma.rotation);
         float distancia = Vector3.Distance(pulgar.position, indice.position);
+        Aplicar(m, new Pose(punto, palma.rotation), distancia < DistPellizco, distancia > DistSoltar);
+    }
+
+    // Lógica común: manoPose en coordenadas de mundo, cerrar/abrir = empezar/terminar pellizco
+    void Aplicar(Mano m, Pose manoPose, bool cerrar, bool abrir)
+    {
+        var punto = manoPose.position;
 
         // Velocidad suavizada para poder lanzar
         if (Time.deltaTime > 0f)
@@ -134,7 +140,7 @@ public class AgarrarConManos : MonoBehaviour
             if (r != null) r.sharedMaterial = (cerca != null || m.agarrado != null) ? matCerca : matLibre;
         }
 
-        if (!m.pellizcando && distancia < DistPellizco)
+        if (!m.pellizcando && cerrar)
         {
             m.pellizcando = true;
             if (cerca != null && !EstaAgarrado(cerca))
@@ -145,7 +151,7 @@ public class AgarrarConManos : MonoBehaviour
                 m.offset = new Pose(inv * (cerca.position - manoPose.position), inv * cerca.rotation);
             }
         }
-        else if (m.pellizcando && distancia > DistSoltar)
+        else if (m.pellizcando && abrir)
         {
             m.pellizcando = false;
             if (m.agarrado != null) Soltar(m);
