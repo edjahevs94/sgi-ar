@@ -40,7 +40,8 @@ public static class QuestARSetup
         if (!File.Exists(RutaEscena)) CrearEscena();
         ConvertirMaterialesDado();
         AgregarDado();
-        AgregarMallaCuarto();
+        QuitarMallaCuarto();
+        AgregarManos();
 
         EditorBuildSettings.scenes = new[] { new EditorBuildSettingsScene(RutaEscena, true) };
         AssetDatabase.SaveAssets();
@@ -372,37 +373,59 @@ public static class QuestARSetup
         }
     }
 
-    // ---------- Malla del cuarto (escaneada con el sensor de profundidad) ----------
-    static void AgregarMallaCuarto()
+    // ---------- Limpieza: la malla del cuarto escaneada se quitó del proyecto ----------
+    static void QuitarMallaCuarto()
     {
         var escena = UnityEngine.SceneManagement.SceneManager.GetActiveScene();
-        if (escena.path != RutaEscena || Object.FindAnyObjectByType<EscanerSuperficies>() != null) return;
+        var go = GameObject.Find("Malla del cuarto");
+        if (escena.path != RutaEscena || go == null) return;
+        Object.DestroyImmediate(go);
+        EditorSceneManager.MarkSceneDirty(escena);
+        EditorSceneManager.SaveScene(escena);
+    }
 
-        const string ruta = Carpeta + "/Malla.mat";
-        var mat = AssetDatabase.LoadAssetAtPath<Material>(ruta);
+    // ---------- Manos de Meta Quest (modelo del ejemplo oficial "HandVisualizer" de XR Hands) ----------
+    const string CarpetaManos = "Assets/Samples/XR Hands/1.10.0/HandVisualizer/Prefabs/";
+
+    static void AgregarManos()
+    {
+        var escena = UnityEngine.SceneManagement.SceneManager.GetActiveScene();
+        if (escena.path != RutaEscena || Object.FindAnyObjectByType<UnityEngine.XR.Hands.XRHandSkeletonDriver>() != null) return;
+
+        var origen = Object.FindAnyObjectByType<XROrigin>();
+        if (origen == null || origen.CameraFloorOffsetObject == null) { Debug.LogWarning("[Quest AR] No hay XR Origin para las manos."); return; }
+
+        // Material de las manos: gris claro semitransparente, parecido a las manos del menú del Quest
+        const string rutaMat = Carpeta + "/Manos.mat";
+        var mat = AssetDatabase.LoadAssetAtPath<Material>(rutaMat);
         if (mat == null)
         {
-            // Particles/Unlit usa los colores de cada vértice (piso, pared, techo) y permite transparencia
-            mat = new Material(Shader.Find("Universal Render Pipeline/Particles/Unlit"));
+            mat = new Material(Shader.Find("Universal Render Pipeline/Lit"));
             mat.SetFloat("_Surface", 1);
             mat.SetFloat("_Blend", 0);
             mat.SetFloat("_SrcBlend", (float)BlendMode.SrcAlpha);
             mat.SetFloat("_DstBlend", (float)BlendMode.OneMinusSrcAlpha);
             mat.SetFloat("_ZWrite", 0);
-            mat.SetFloat("_Cull", 0); // se ve por ambos lados
+            mat.SetFloat("_Smoothness", 0.3f);
             mat.EnableKeyword("_SURFACE_TYPE_TRANSPARENT");
             mat.renderQueue = (int)RenderQueue.Transparent;
-            mat.SetColor("_BaseColor", Color.white);
-            AssetDatabase.CreateAsset(mat, ruta);
+            mat.SetColor("_BaseColor", new Color(0.85f, 0.87f, 0.9f, 0.6f));
+            AssetDatabase.CreateAsset(mat, rutaMat);
         }
 
-        var go = new GameObject("Malla del cuarto");
-        go.AddComponent<MeshFilter>();
-        var rend = go.AddComponent<MeshRenderer>();
-        rend.sharedMaterial = mat;
-        rend.shadowCastingMode = ShadowCastingMode.Off;
-        go.AddComponent<MeshCollider>();
-        go.AddComponent<EscanerSuperficies>();
+        foreach (var nombre in new[] { "Left Hand Tracking", "Right Hand Tracking" })
+        {
+            var prefab = AssetDatabase.LoadAssetAtPath<GameObject>(CarpetaManos + nombre + ".prefab");
+            if (prefab == null) { Debug.LogWarning("[Quest AR] No se encontró " + nombre + " en " + CarpetaManos); continue; }
+            // Bajo "Camera Offset": las poses de las manos vienen en el mismo espacio que la cámara
+            var mano = (GameObject)PrefabUtility.InstantiatePrefab(prefab, origen.CameraFloorOffsetObject.transform);
+            mano.name = nombre == "Left Hand Tracking" ? "Mano izquierda" : "Mano derecha";
+            foreach (var r in mano.GetComponentsInChildren<SkinnedMeshRenderer>(true))
+            {
+                r.sharedMaterial = mat;
+                r.shadowCastingMode = ShadowCastingMode.Off;
+            }
+        }
 
         EditorSceneManager.MarkSceneDirty(escena);
         EditorSceneManager.SaveScene(escena);
