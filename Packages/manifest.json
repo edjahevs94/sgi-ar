@@ -46,6 +46,7 @@
     "com.unity.ugui": "2.5.0",
     "com.unity.visualscripting": "1.9.11",
     "com.unity.xr.arfoundation": "6.7.1",
+    "com.unity.xr.hands": "file:../LocalPackages/com.unity.xr.hands-1.10.0.tgz",
     "com.unity.xr.meta-openxr": "2.7.0",
     "com.unity.xr.openxr": "1.19.0"
   }

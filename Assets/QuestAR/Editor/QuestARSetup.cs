@@ -11,6 +11,7 @@ using UnityEngine.Rendering;
 using UnityEngine.Rendering.Universal;
 using UnityEngine.XR.ARFoundation;
 using UnityEngine.XR.ARSubsystems;
+using UnityEngine.XR.Hands.OpenXR;
 using UnityEngine.XR.Management;
 using UnityEngine.XR.OpenXR;
 using UnityEngine.XR.OpenXR.Features;
@@ -36,6 +37,8 @@ public static class QuestARSetup
         ConfigurarXR();
         ConfigurarURP();
         if (!File.Exists(RutaEscena)) CrearEscena();
+        ConvertirMaterialesDado();
+        AgregarDado();
 
         EditorBuildSettings.scenes = new[] { new EditorBuildSettingsScene(RutaEscena, true) };
         AssetDatabase.SaveAssets();
@@ -115,6 +118,7 @@ public static class QuestARSetup
         Activar<ARCameraFeature>(openxr);   // passthrough (ver el cuarto real)
         Activar<ARPlaneFeature>(openxr);    // detectar piso/mesas/paredes (necesita cuarto guardado + internet)
         Activar<ARRaycastFeature>(openxr);  // raycast con sensor de profundidad (funciona sin internet)
+        Activar<HandTracking>(openxr);      // seguimiento de manos (agarrar el dado sin controles)
         Activar<OculusTouchControllerProfile>(openxr);
         Activar<MetaQuestTouchPlusControllerProfile>(openxr);
         EditorUtility.SetDirty(openxr);
@@ -256,5 +260,110 @@ public static class QuestARSetup
         var prefab = PrefabUtility.SaveAsPrefabAsset(go, Carpeta + "/Cubo.prefab");
         Object.DestroyImmediate(go);
         return prefab;
+    }
+
+    // ---------- Dado que se agarra con las manos ----------
+    const string RutaDado = "Assets/Dice_6/Prefabs/Dice_d6_Plastic Glossy Pure red.prefab";
+
+    // Crea en la escena (si faltan) el dado, el piso invisible y las bolitas de los dedos,
+    // para que puedas verlos y editarlos en Hierarchy/Inspector.
+    static void AgregarDado()
+    {
+        var escena = UnityEngine.SceneManagement.SceneManager.GetActiveScene();
+        if (escena.path != RutaEscena)
+        {
+            if (!EditorSceneManager.SaveCurrentModifiedScenesIfUserWantsTo()) return;
+            escena = EditorSceneManager.OpenScene(RutaEscena, OpenSceneMode.Single);
+        }
+        var origen = Object.FindAnyObjectByType<XROrigin>();
+
+        var agarrar = Object.FindAnyObjectByType<AgarrarConManos>();
+        if (agarrar == null) agarrar = new GameObject("Agarrar con manos").AddComponent<AgarrarConManos>();
+        if (agarrar.origenTracking == null && origen != null && origen.CameraFloorOffsetObject != null)
+            agarrar.origenTracking = origen.CameraFloorOffsetObject.transform;
+
+        // Dado: instancia del prefab (sigue enlazado al asset), escalado a 6 cm, 50 cm delante a altura de mesa
+        if (agarrar.dado == null)
+        {
+            var prefab = AssetDatabase.LoadAssetAtPath<GameObject>(RutaDado);
+            if (prefab == null) Debug.LogWarning("[Quest AR] No se encontró el dado en " + RutaDado);
+            else
+            {
+                var go = (GameObject)PrefabUtility.InstantiatePrefab(prefab, escena);
+                go.name = "Dado";
+                var rend = go.GetComponentInChildren<Renderer>();
+                float lado = rend != null ? Mathf.Max(rend.bounds.size.x, rend.bounds.size.y, rend.bounds.size.z) : 0f;
+                if (lado > 0f) go.transform.localScale *= 0.06f / lado;
+                go.transform.position = new Vector3(0f, 1f, 0.5f);
+                if (go.GetComponentInChildren<Collider>() == null) go.AddComponent<BoxCollider>();
+
+                var rb = go.GetComponent<Rigidbody>();
+                if (rb == null) rb = go.AddComponent<Rigidbody>();
+                rb.mass = 0.05f;
+                rb.isKinematic = true; // flota hasta que lo agarres
+                rb.interpolation = RigidbodyInterpolation.Interpolate;
+                rb.collisionDetectionMode = CollisionDetectionMode.ContinuousSpeculative;
+                agarrar.dado = rb;
+            }
+        }
+
+        // Piso físico invisible a la altura del piso real (para que el dado no caiga al vacío)
+        if (GameObject.Find("Piso invisible") == null)
+        {
+            var piso = new GameObject("Piso invisible") { layer = 2 }; // Ignore Raycast: el rayo del control no lo toca
+            if (origen != null) piso.transform.SetParent(origen.transform, false);
+            piso.transform.localPosition = new Vector3(0f, -0.05f, 0f);
+            piso.AddComponent<BoxCollider>().size = new Vector3(20f, 0.1f, 20f);
+        }
+
+        // Bolitas que muestran dónde está el pellizco de cada mano
+        if (agarrar.marcadorIzquierdo == null) agarrar.marcadorIzquierdo = CrearMarcador("Marcador mano izquierda", agarrar.transform);
+        if (agarrar.marcadorDerecho == null) agarrar.marcadorDerecho = CrearMarcador("Marcador mano derecha", agarrar.transform);
+
+        EditorUtility.SetDirty(agarrar);
+        EditorSceneManager.MarkSceneDirty(escena);
+        EditorSceneManager.SaveScene(escena);
+    }
+
+    static Transform CrearMarcador(string nombre, Transform padre)
+    {
+        const string ruta = Carpeta + "/Marcador.mat";
+        var mat = AssetDatabase.LoadAssetAtPath<Material>(ruta);
+        if (mat == null)
+        {
+            mat = new Material(Shader.Find("Universal Render Pipeline/Unlit"));
+            mat.SetColor("_BaseColor", Color.white);
+            AssetDatabase.CreateAsset(mat, ruta);
+        }
+        var go = GameObject.CreatePrimitive(PrimitiveType.Sphere);
+        go.name = nombre;
+        Object.DestroyImmediate(go.GetComponent<Collider>());
+        go.GetComponent<Renderer>().sharedMaterial = mat;
+        go.transform.SetParent(padre, false);
+        go.transform.localScale = Vector3.one * 0.012f;
+        return go.transform;
+    }
+
+    // Los materiales del dado usan el shader "Standard" (se verían rosas en URP): pasarlos a URP Lit
+    static void ConvertirMaterialesDado()
+    {
+        var lit = Shader.Find("Universal Render Pipeline/Lit");
+        foreach (var guid in AssetDatabase.FindAssets("t:Material", new[] { "Assets/Dice_6" }))
+        {
+            var m = AssetDatabase.LoadAssetAtPath<Material>(AssetDatabase.GUIDToAssetPath(guid));
+            if (m == null || m.shader == null || m.shader.name != "Standard") continue;
+
+            var tex = m.GetTexture("_MainTex");
+            var color = m.GetColor("_Color");
+            float suavidad = m.GetFloat("_Glossiness");
+            m.shader = lit;
+            m.SetTexture("_BaseMap", tex);
+            m.SetColor("_BaseColor", color);
+            m.SetFloat("_Smoothness", suavidad);
+            if (m.GetTexture("_BumpMap") != null) m.EnableKeyword("_NORMALMAP");
+            if (m.GetTexture("_MetallicGlossMap") != null) m.EnableKeyword("_METALLICSPECGLOSSMAP");
+            if (m.GetTexture("_OcclusionMap") != null) m.EnableKeyword("_OCCLUSIONMAP");
+            EditorUtility.SetDirty(m);
+        }
     }
 }
