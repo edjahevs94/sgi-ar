@@ -113,7 +113,8 @@ public static class QuestARSetup
         Activar<ARSessionFeature>(openxr);
         Activar<OpenXRCompositionLayersFeature>(openxr); // obligatorio: el passthrough es una composition layer
         Activar<ARCameraFeature>(openxr);   // passthrough (ver el cuarto real)
-        Activar<ARPlaneFeature>(openxr);    // detectar piso/mesas/paredes
+        Activar<ARPlaneFeature>(openxr);    // detectar piso/mesas/paredes (necesita cuarto guardado + internet)
+        Activar<ARRaycastFeature>(openxr);  // raycast con sensor de profundidad (funciona sin internet)
         Activar<OculusTouchControllerProfile>(openxr);
         Activar<MetaQuestTouchPlusControllerProfile>(openxr);
         EditorUtility.SetDirty(openxr);
