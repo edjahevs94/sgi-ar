@@ -40,6 +40,7 @@ public static class QuestARSetup
         if (!File.Exists(RutaEscena)) CrearEscena();
         ConvertirMaterialesDado();
         AgregarDado();
+        AgregarMallaCuarto();
 
         EditorBuildSettings.scenes = new[] { new EditorBuildSettingsScene(RutaEscena, true) };
         AssetDatabase.SaveAssets();
@@ -369,5 +370,41 @@ public static class QuestARSetup
             if (m.GetTexture("_OcclusionMap") != null) m.EnableKeyword("_OCCLUSIONMAP");
             EditorUtility.SetDirty(m);
         }
+    }
+
+    // ---------- Malla del cuarto (escaneada con el sensor de profundidad) ----------
+    static void AgregarMallaCuarto()
+    {
+        var escena = UnityEngine.SceneManagement.SceneManager.GetActiveScene();
+        if (escena.path != RutaEscena || Object.FindAnyObjectByType<EscanerSuperficies>() != null) return;
+
+        const string ruta = Carpeta + "/Malla.mat";
+        var mat = AssetDatabase.LoadAssetAtPath<Material>(ruta);
+        if (mat == null)
+        {
+            // Particles/Unlit usa los colores de cada vértice (piso, pared, techo) y permite transparencia
+            mat = new Material(Shader.Find("Universal Render Pipeline/Particles/Unlit"));
+            mat.SetFloat("_Surface", 1);
+            mat.SetFloat("_Blend", 0);
+            mat.SetFloat("_SrcBlend", (float)BlendMode.SrcAlpha);
+            mat.SetFloat("_DstBlend", (float)BlendMode.OneMinusSrcAlpha);
+            mat.SetFloat("_ZWrite", 0);
+            mat.SetFloat("_Cull", 0); // se ve por ambos lados
+            mat.EnableKeyword("_SURFACE_TYPE_TRANSPARENT");
+            mat.renderQueue = (int)RenderQueue.Transparent;
+            mat.SetColor("_BaseColor", Color.white);
+            AssetDatabase.CreateAsset(mat, ruta);
+        }
+
+        var go = new GameObject("Malla del cuarto");
+        go.AddComponent<MeshFilter>();
+        var rend = go.AddComponent<MeshRenderer>();
+        rend.sharedMaterial = mat;
+        rend.shadowCastingMode = ShadowCastingMode.Off;
+        go.AddComponent<MeshCollider>();
+        go.AddComponent<EscanerSuperficies>();
+
+        EditorSceneManager.MarkSceneDirty(escena);
+        EditorSceneManager.SaveScene(escena);
     }
 }
