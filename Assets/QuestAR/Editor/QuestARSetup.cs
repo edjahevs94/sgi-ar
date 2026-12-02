@@ -42,6 +42,8 @@ public static class QuestARSetup
         AgregarDado();
         QuitarMallaCuarto();
         AgregarManos();
+        AgregarMallaGlobal();
+        AgregarControles();
 
         EditorBuildSettings.scenes = new[] { new EditorBuildSettingsScene(RutaEscena, true) };
         AssetDatabase.SaveAssets();
@@ -80,7 +82,7 @@ public static class QuestARSetup
     {
         var android = NamedBuildTarget.Android;
         PlayerSettings.productName = "Quest AR";
-        PlayerSettings.SetApplicationIdentifier(android, "com.miapp.questar");
+        PlayerSettings.SetApplicationIdentifier(android, "com.miapp.cuartoar");
         PlayerSettings.SetScriptingBackend(android, ScriptingImplementation.IL2CPP);
         PlayerSettings.Android.targetArchitectures = AndroidArchitecture.ARM64;
         PlayerSettings.Android.minSdkVersion = AndroidSdkVersions.AndroidApiLevel32;
@@ -125,6 +127,8 @@ public static class QuestARSetup
         Activar<ARCameraFeature>(openxr);   // passthrough (ver el cuarto real)
         Activar<ARPlaneFeature>(openxr);    // detectar piso/mesas/paredes (necesita cuarto guardado + internet)
         Activar<ARRaycastFeature>(openxr);  // raycast con sensor de profundidad (funciona sin internet)
+        Activar<ARMeshFeature>(openxr);     // Global Mesh: la malla 3D del cuarto del Space Setup
+        Activar<AROcclusionFeature>(openxr); // oclusión: objetos virtuales detrás de objetos reales
         Activar<HandTracking>(openxr);      // seguimiento de manos (agarrar el dado sin controles)
         Activar<OculusTouchControllerProfile>(openxr);
         EditorUtility.SetDirty(openxr);
@@ -426,6 +430,155 @@ public static class QuestARSetup
                 r.shadowCastingMode = ShadowCastingMode.Off;
             }
         }
+
+        EditorSceneManager.MarkSceneDirty(escena);
+        EditorSceneManager.SaveScene(escena);
+    }
+
+    // ---------- Global Mesh de Meta (malla 3D del cuarto guardada en el Space Setup) ----------
+    static void AgregarMallaGlobal()
+    {
+        var escena = UnityEngine.SceneManagement.SceneManager.GetActiveScene();
+        if (escena.path != RutaEscena || Object.FindAnyObjectByType<ARMeshManager>(FindObjectsInactive.Include) != null) return;
+        var origen = Object.FindAnyObjectByType<XROrigin>();
+        if (origen == null) { Debug.LogWarning("[Quest AR] No hay XR Origin para la malla global."); return; }
+
+        // Material: celeste semitransparente que se ve sobre el passthrough
+        const string rutaMat = Carpeta + "/MallaGlobal.mat";
+        var mat = AssetDatabase.LoadAssetAtPath<Material>(rutaMat);
+        if (mat == null)
+        {
+            mat = new Material(Shader.Find("Universal Render Pipeline/Unlit"));
+            mat.SetFloat("_Surface", 1);
+            mat.SetFloat("_Blend", 0);
+            mat.SetFloat("_SrcBlend", (float)BlendMode.SrcAlpha);
+            mat.SetFloat("_DstBlend", (float)BlendMode.OneMinusSrcAlpha);
+            mat.SetFloat("_ZWrite", 0);
+            mat.SetFloat("_Cull", 0);
+            mat.EnableKeyword("_SURFACE_TYPE_TRANSPARENT");
+            mat.renderQueue = (int)RenderQueue.Transparent;
+            mat.SetColor("_BaseColor", new Color(0.2f, 0.85f, 1f, 0.25f));
+            AssetDatabase.CreateAsset(mat, rutaMat);
+        }
+
+        // Prefab de cada trozo de malla: se dibuja y tiene collider (el dado y los cubos se apoyan)
+        const string rutaPrefab = Carpeta + "/Malla Global.prefab";
+        var prefab = AssetDatabase.LoadAssetAtPath<GameObject>(rutaPrefab);
+        if (prefab == null)
+        {
+            var temp = new GameObject("Malla Global");
+            temp.AddComponent<MeshFilter>();
+            var r = temp.AddComponent<MeshRenderer>();
+            r.sharedMaterial = mat;
+            r.shadowCastingMode = ShadowCastingMode.Off;
+            temp.AddComponent<MeshCollider>();
+            prefab = PrefabUtility.SaveAsPrefabAsset(temp, rutaPrefab);
+            Object.DestroyImmediate(temp);
+        }
+
+        // ARMeshManager debe ser HIJO del XR Origin
+        var go = new GameObject("Malla global (Meta)");
+        go.transform.SetParent(origen.transform, false);
+        var meshes = go.AddComponent<ARMeshManager>();
+        meshes.meshPrefab = prefab.GetComponent<MeshFilter>();
+        meshes.normals = true;
+        meshes.enabled = false; // se activa cuando el usuario da el permiso USE_SCENE
+
+        var colocar = Object.FindAnyObjectByType<ColocarCubo>();
+        if (colocar != null) { colocar.detectorDeMalla = meshes; EditorUtility.SetDirty(colocar); }
+
+        EditorSceneManager.MarkSceneDirty(escena);
+        EditorSceneManager.SaveScene(escena);
+    }
+
+    // ---------- Oclusión, gestos y menú de control ----------
+    const string RutaPoses = "Assets/Samples/XR Hands/1.10.0/Gestures/Hand Poses/";
+
+    static void AgregarControles()
+    {
+        var escena = UnityEngine.SceneManagement.SceneManager.GetActiveScene();
+        if (escena.path != RutaEscena) return;
+        var origen = Object.FindAnyObjectByType<XROrigin>();
+        if (origen == null || origen.Camera == null || origen.CameraFloorOffsetObject == null) { Debug.LogWarning("[Quest AR] No hay XR Origin para los controles."); return; }
+        var offset = origen.CameraFloorOffsetObject.transform;
+        var agarrar = Object.FindAnyObjectByType<AgarrarConManos>();
+
+        // 1) Oclusión: profundidad del entorno en la cámara (se enciende al dar el permiso USE_SCENE)
+        var camGO = origen.Camera.gameObject;
+        var gestor = camGO.GetComponent<AROcclusionManager>();
+        if (gestor == null)
+        {
+            gestor = camGO.AddComponent<AROcclusionManager>();
+            gestor.requestedEnvironmentDepthMode = EnvironmentDepthMode.Fastest;
+            gestor.enabled = false;
+        }
+        var oclusion = camGO.GetComponent<ARShaderOcclusion>();
+        if (oclusion == null) oclusion = camGO.AddComponent<ARShaderOcclusion>();
+        oclusion.occlusionShaderMode = AROcclusionShaderMode.HardOcclusion;
+
+        // Materiales del dado y de los cubos con el shader que se esconde detrás de lo real
+        var ocluible = Shader.Find("QuestAR/Ocluible");
+        if (ocluible == null) Debug.LogWarning("[Quest AR] No se encontró el shader QuestAR/Ocluible.");
+        else
+        {
+            var mats = new System.Collections.Generic.List<Material>();
+            var cubo = AssetDatabase.LoadAssetAtPath<Material>(Carpeta + "/Cubo.mat");
+            if (cubo != null) mats.Add(cubo);
+            if (agarrar != null && agarrar.dado != null)
+                foreach (var r in agarrar.dado.GetComponentsInChildren<Renderer>(true)) mats.AddRange(r.sharedMaterials);
+            foreach (var m in mats)
+            {
+                if (m == null || m.shader == ocluible) continue;
+                var tex = m.HasProperty("_BaseMap") ? m.GetTexture("_BaseMap") : null;
+                var color = m.HasProperty("_BaseColor") ? m.GetColor("_BaseColor") : Color.white;
+                m.shader = ocluible;
+                m.SetTexture("_BaseMap", tex);
+                m.SetColor("_BaseColor", color);
+                EditorUtility.SetDirty(m);
+            }
+        }
+
+        // 2) Controles (estado de la app)
+        var controles = Object.FindAnyObjectByType<ControlesApp>();
+        if (controles == null) controles = new GameObject("Controles").AddComponent<ControlesApp>();
+        controles.gestorOclusion = gestor;
+        controles.oclusionShader = oclusion;
+        controles.malla = Object.FindAnyObjectByType<ARMeshManager>(FindObjectsInactive.Include);
+        controles.planos = origen.GetComponent<ARPlaneManager>();
+        controles.agarrar = agarrar;
+        EditorUtility.SetDirty(controles);
+
+        // 3) Gestos (pulgar arriba / abajo / shaka) con las poses oficiales de XR Hands
+        var gestos = Object.FindAnyObjectByType<GestosDeMano>();
+        if (gestos == null) gestos = new GameObject("Gestos").AddComponent<GestosDeMano>();
+        foreach (var ev in offset.GetComponentsInChildren<UnityEngine.XR.Hands.XRHandTrackingEvents>(true))
+        {
+            if (ev.handedness == UnityEngine.XR.Hands.Handedness.Left) gestos.manoIzquierda = ev;
+            else if (ev.handedness == UnityEngine.XR.Hands.Handedness.Right) gestos.manoDerecha = ev;
+        }
+        if (gestos.manoIzquierda == null || gestos.manoDerecha == null) Debug.LogWarning("[Quest AR] No se encontraron las dos manos (XRHandTrackingEvents) para los gestos.");
+        gestos.pulgarArriba = AssetDatabase.LoadAssetAtPath<UnityEngine.XR.Hands.Gestures.XRHandPose>(RutaPoses + "Thumbs Up.asset");
+        gestos.pulgarAbajo = AssetDatabase.LoadAssetAtPath<UnityEngine.XR.Hands.Gestures.XRHandPose>(RutaPoses + "Thumbs Down.asset");
+        gestos.shaka = AssetDatabase.LoadAssetAtPath<UnityEngine.XR.Hands.Gestures.XRHandPose>(RutaPoses + "Shaka.asset");
+        if (gestos.pulgarArriba == null) Debug.LogWarning("[Quest AR] No se encontraron las poses en " + RutaPoses);
+        gestos.controles = controles;
+        EditorUtility.SetDirty(gestos);
+
+        // 4) Menú en la muñeca izquierda
+        const string rutaMat = Carpeta + "/BotonMenu.mat";
+        var matBoton = AssetDatabase.LoadAssetAtPath<Material>(rutaMat);
+        if (matBoton == null)
+        {
+            matBoton = new Material(Shader.Find("Universal Render Pipeline/Unlit"));
+            AssetDatabase.CreateAsset(matBoton, rutaMat);
+        }
+        var menu = Object.FindAnyObjectByType<MenuMuneca>(FindObjectsInactive.Include);
+        if (menu == null) menu = new GameObject("Menú de muñeca").AddComponent<MenuMuneca>();
+        menu.controles = controles;
+        menu.origenTracking = offset;
+        menu.materialBoton = matBoton;
+        menu.Construir();
+        EditorUtility.SetDirty(menu);
 
         EditorSceneManager.MarkSceneDirty(escena);
         EditorSceneManager.SaveScene(escena);

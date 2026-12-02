@@ -15,6 +15,8 @@ public class ColocarCubo : MonoBehaviour
     public float tamano = 0.15f;
     public float distanciaSinSuperficie = 1f;
     public Behaviour detectorDeSuperficies; // ARPlaneManager, se activa al tener permiso
+    public ARMeshManager detectorDeMalla;   // Global Mesh de Meta, se activa al tener permiso
+    int trozosMalla;
 
     static readonly Color colorSuperficie = Color.green;   // superficie real (sensor de profundidad, cubo, plano)
     static readonly Color colorPiso = Color.yellow;        // piso virtual a la altura del piso real
@@ -92,9 +94,21 @@ public class ColocarCubo : MonoBehaviour
 
     void ActivarSuperficies()
     {
+        if (ControlesApp.Instancia != null) ControlesApp.Instancia.ActivarOclusion(); // la profundidad necesita el mismo permiso
         if (detectorDeSuperficies == null) { Debug.LogWarning("[QuestAR] No hay ARPlaneManager asignado."); return; }
         detectorDeSuperficies.enabled = true;
         Debug.Log("[QuestAR] Detección de superficies activada.");
+
+        if (detectorDeMalla != null && !detectorDeMalla.enabled)
+        {
+            detectorDeMalla.meshesChanged += e =>
+            {
+                trozosMalla = detectorDeMalla.meshes.Count;
+                Debug.Log($"[QuestAR] Global Mesh: +{e.added.Count} nuevos, {e.updated.Count} actualizados, {e.removed.Count} quitados (total {trozosMalla})");
+            };
+            detectorDeMalla.enabled = true;
+            Debug.Log("[QuestAR] Global Mesh activada.");
+        }
 
         // El raycast de profundidad necesita el mismo permiso; se añade al XR Origin (lo requiere ARRaycastManager)
         if (raycaster == null)
@@ -130,6 +144,7 @@ public class ColocarCubo : MonoBehaviour
             // Reiniciar la detección para leer el cuarto recién mapeado
             detectorDeSuperficies.enabled = false;
             detectorDeSuperficies.enabled = true;
+            if (detectorDeMalla != null) { detectorDeMalla.enabled = false; detectorDeMalla.enabled = true; }
             Debug.Log("[QuestAR] Space Setup terminado, recargando superficies.");
         }
     }
@@ -151,6 +166,8 @@ public class ColocarCubo : MonoBehaviour
                       $"XR_META_spatial_entity_discovery: {UnityEngine.XR.OpenXR.OpenXRRuntime.IsExtensionEnabled("XR_META_spatial_entity_discovery")}, " +
                       $"raycast profundidad: {(raycaster == null ? "NULO" : raycaster.subsystem == null ? "sin subsistema" : raycaster.subsystem.running ? "corriendo" : "detenido")}, " +
                       $"XR_META_environment_raycast: {UnityEngine.XR.OpenXR.OpenXRRuntime.IsExtensionEnabled("XR_META_environment_raycast")}, " +
+                      $"malla global: {(detectorDeMalla == null ? "NULA" : detectorDeMalla.subsystem == null ? "sin subsistema" : detectorDeMalla.subsystem.running ? "corriendo" : "detenida")} ({trozosMalla} trozos), " +
+                      $"XR_META_spatial_entity_mesh: {UnityEngine.XR.OpenXR.OpenXRRuntime.IsExtensionEnabled("XR_META_spatial_entity_mesh")}, " +
                       $"rayo apunta a: {ultimoGolpe})");
         }
 
@@ -192,6 +209,7 @@ public class ColocarCubo : MonoBehaviour
             if (adelante.sqrMagnitude < 0.001f) adelante = Vector3.Cross(normal, Vector3.right);
             cubo.transform.rotation = Quaternion.LookRotation(adelante, normal);
             cubo.transform.position = toco ? punto + normal * (tamano / 2f) : punto;
+            if (ControlesApp.Instancia != null) ControlesApp.Instancia.Registrar(cubo); // color del menú y "Borrar todo"
             mano.SendHapticImpulse(0, 0.5f, 0.1f);
         }
         gatilloAntes = gatillo;
